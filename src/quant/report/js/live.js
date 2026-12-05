@@ -52,20 +52,26 @@ function takeQuote(sym, price, prev, time, source, open) {
 // The public demo reads quotes through a small Cloudflare Worker (worker/quotes.js), named in a
 // meta tag when the site is built; the local app answers the same request itself.
 const LIVE_PROXY = ((document.querySelector('meta[name="quant-live-proxy"]') || {}).content || "").replace(/\/$/, "");
+// The worker takes up to 100 symbols per call; an older deployment takes fewer and answers 400,
+// in which case the page drops to small batches for the rest of the visit.
+let proxyBatch = 100;
 async function pollApp(proxy) {
   if (document.hidden) return;
   const fx = LIVE_FX_NEEDED.map((c) => `${LIVE_BASE}${c}=X`);
   const all = [...new Set(LIVE_HOLD.map((p) => p.symbol).concat(MK_ITEMS.map((i) => i.symbol), fx))];
-  const size = proxy ? 100 : 150;  // the worker takes up to 100 symbols per call
+  const size = proxy ? proxyBatch : 150;
   const endpoint = proxy ? `${proxy}/quotes?symbols=` : "/api/live?symbols=";
   const headers = proxy ? {} : { "X-Quant-App": "1" };
   const chunks = [];
   for (let i = 0; i < all.length; i += size) chunks.push(all.slice(i, i + size));
+  let tooBig = false;
   const replies = await Promise.all(chunks.map(async (chunk) => {
     const r = await fetch(endpoint + encodeURIComponent(chunk.join(",")), { headers });
+    if (proxy && r.status === 400 && chunk.length > 20) { tooBig = true; return { quotes: {} }; }
     if (!r.ok) throw new Error(`live ${r.status}`);
     return r.json();
   }));
+  if (tooBig) { proxyBatch = 20; return pollApp(proxy); }
   for (const data of replies) {
     for (const [sym, q] of Object.entries(data.quotes)) {
       const fxMatch = new RegExp(`^${LIVE_BASE}([A-Z]{3})=X$`).exec(sym);
